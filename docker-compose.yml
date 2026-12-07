@@ -1,0 +1,17 @@
+services:
+  sms-relay-bridge:
+    build: .
+    restart: unless-stopped
+    command:
+      - -mode
+      - bridge
+      - -bridge-modem
+      - ${SMS_RELAY_MODEM_URL:-http://192.168.0.1:8787}
+      - -ws-url
+      - ${SMS_RELAY_WS_URL:-wss://opencarwings.viaaq.eu/ws/smsgateway/}
+      - -logdir
+      - /tmp
+      - -watchdog
+      - "0"
+    environment:
+      SMS_RELAY_SECRET: ${SMS_RELAY_SECRET:?Set SMS_RELAY_SECRET}

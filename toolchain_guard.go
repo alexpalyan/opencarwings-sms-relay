@@ -1,4 +1,4 @@
-//go:build go1.24 && !patchedstdlib
+//go:build linux && arm && go1.24 && !patchedstdlib
 
 package main
 
