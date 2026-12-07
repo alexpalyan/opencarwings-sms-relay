@@ -51,6 +51,9 @@ jobs:
       - name: Cross-compile for ZTE Modem (ARMv5/ARMv7)
         run: GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 go build $PATCHFLAGS -trimpath -ldflags "-s -w" -o sms-relay .
 
+      - name: Validate workflow YAML
+        run: ruby -e 'require "yaml"; YAML.load_file(".github/workflows/ci.yml")'
+
       - name: Package Archive & Checksums
         run: |
           tar -czf sms-relay-linux-armv5.tar.gz sms-relay README.md LICENSE
@@ -64,6 +67,23 @@ jobs:
             sms-relay
             sms-relay-linux-armv5.tar.gz
             checksums.txt
+
+  server-build:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.1'
+      - name: Build Linux server binary
+        run: GOOS=linux GOARCH=${{ matrix.arch }} CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o sms-relay-linux-${{ matrix.arch }} .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sms-relay-linux-${{ matrix.arch }}
+          path: sms-relay-linux-${{ matrix.arch }}
 
   release:
     needs: build-and-test

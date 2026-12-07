@@ -63,17 +63,18 @@ var (
 	logURL   = flag.Bool("logurl", false, "Expose GET /log/<secret> via HTTP (log contains phone number fragment) — default off, direct file access recommended")
 	selftest = flag.Int("selftest", 0, "Diagnostic mode: N cycles open->AT/AT+CSQ->close, display thread stats and exit (does NOT send SMS)")
 
-	mode     = flag.String("mode", "ws", "Frontend: ws (outbound OpenCARWINGS WebSocket client, needs no inbound path — default) | http (inbound webhook server, fallback for LAN/tunnel setups)")
-	wsURL    = flag.String("ws-url", "wss://opencarwings.viaaq.eu/ws/smsgateway/", "OpenCARWINGS SMS gateway WebSocket URL (-mode ws)")
-	wsIDFile = flag.String("ws-identity", "", "Device identity file for pairing (default <logdir>/ws-identity.json)")
-	wsCA     = flag.String("ws-ca", "", "PEM file of extra root CAs, added to the embedded bundle (for another endpoint, or a root rotation)")
-	wsPing   = flag.Duration("ws-ping", 30*time.Second, "WebSocket keepalive ping interval (0 = disable)")
-	allowTo  = flag.String("allow-to", "", "Comma-separated destination MSISDNs the relay may send to (empty = any). A compromised or hostile panel then cannot use this SIM to text anyone else.")
-	wsHello  = flag.String("ws-hello", "", "Text frame to send right after the handshake — diagnostics only, for probing servers that expect a client hello")
-	wsTrace  = flag.Bool("ws-trace", false, "Log every WebSocket frame (opcode and size) — protocol diagnostics")
-	wsConnTo = flag.String("ws-connect-to", "", "Dial this host:port instead of the one in -ws-url, keeping SNI and the Host header — for pinning a specific CDN edge address")
-	wsDump   = flag.Bool("ws-dump", false, "Hex-dump every frame's header, mask and payload — for comparing byte-for-byte what two hosts put on the wire")
-	memlog   = flag.Duration("memlog", 0, "Periodically report VmRSS and thread count (0 = off) — for RAM budgeting on the modem")
+	mode        = flag.String("mode", "ws", "Frontend: ws (outbound OpenCARWINGS WebSocket client, needs no inbound path — default) | http (inbound webhook server, fallback for LAN/tunnel setups)")
+	bridgeModem = flag.String("bridge-modem", "", "Modem HTTP base URL for bridge mode")
+	wsURL       = flag.String("ws-url", "wss://opencarwings.viaaq.eu/ws/smsgateway/", "OpenCARWINGS SMS gateway WebSocket URL (-mode ws)")
+	wsIDFile    = flag.String("ws-identity", "", "Device identity file for pairing (default <logdir>/ws-identity.json)")
+	wsCA        = flag.String("ws-ca", "", "PEM file of extra root CAs, added to the embedded bundle (for another endpoint, or a root rotation)")
+	wsPing      = flag.Duration("ws-ping", 30*time.Second, "WebSocket keepalive ping interval (0 = disable)")
+	allowTo     = flag.String("allow-to", "", "Comma-separated destination MSISDNs the relay may send to (empty = any). A compromised or hostile panel then cannot use this SIM to text anyone else.")
+	wsHello     = flag.String("ws-hello", "", "Text frame to send right after the handshake — diagnostics only, for probing servers that expect a client hello")
+	wsTrace     = flag.Bool("ws-trace", false, "Log every WebSocket frame (opcode and size) — protocol diagnostics")
+	wsConnTo    = flag.String("ws-connect-to", "", "Dial this host:port instead of the one in -ws-url, keeping SNI and the Host header — for pinning a specific CDN edge address")
+	wsDump      = flag.Bool("ws-dump", false, "Hex-dump every frame's header, mask and payload — for comparing byte-for-byte what two hosts put on the wire")
+	memlog      = flag.Duration("memlog", 0, "Periodically report VmRSS and thread count (0 = off) — for RAM budgeting on the modem")
 
 	atMode   = flag.String("at", "auto", "AT transport mode: auto|atsrv|rpm30 (auto = atserver if running)")
 	atSock   = flag.String("atsock", "/tmp/zte_socket/AT_SERVER_MSG", "Unix socket path for atserver")
@@ -136,7 +137,7 @@ func main() {
 	if *memlog > 0 {
 		go memlogLoop()
 	}
-	if *watchdog > 0 {
+	if *watchdog > 0 && *mode != "bridge" {
 		fmt.Printf("atserver watchdog: checking every %s\n", *watchdog)
 		go watchdogLoop()
 	}
@@ -146,8 +147,10 @@ func main() {
 		runHTTP()
 	case "ws":
 		runWS()
+	case "bridge":
+		runBridge()
 	default:
-		fmt.Printf("❌ unknown -mode %q (expected http or ws)\n", *mode)
+		fmt.Printf("❌ unknown -mode %q (expected http, ws, or bridge)\n", *mode)
 		os.Exit(2)
 	}
 }
@@ -404,8 +407,12 @@ func serve(c net.Conn) {
 	req.tBody = time.Now()
 
 	status, respBody := route(&req)
-	fmt.Fprintf(c, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		status, len(respBody), respBody)
+	contentType := "text/plain; charset=utf-8"
+	if matchSecretPath(req.path, "/identity/", *secret) && strings.HasPrefix(status, "200") {
+		contentType = "application/json"
+	}
+	fmt.Fprintf(c, "HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		status, contentType, len(respBody), respBody)
 	logRequest(&req, status)
 }
 
@@ -417,9 +424,10 @@ func logRequest(req *request, status string) {
 	}
 	now := time.Now()
 	rec := map[string]any{
-		"ts":         req.t0.UTC().Format(time.RFC3339Nano),
-		"method":     req.method,
-		"path":       ifStr(matchSecretPath(req.path, "/hook/", *secret), "/hook/<secret>", req.path),
+		"ts":     req.t0.UTC().Format(time.RFC3339Nano),
+		"method": req.method,
+		"path": ifStr(matchSecretPath(req.path, "/hook/", *secret), "/hook/<secret>",
+			ifStr(matchSecretPath(req.path, "/identity/", *secret), "/identity/<secret>", req.path)),
 		"peer":       req.peer,
 		"status":     status,
 		"ctype":      req.ctype,
@@ -457,6 +465,20 @@ func route(req *request) (string, string) {
 			return "405 Method Not Allowed", "method not allowed\n"
 		}
 		return handleHook(req), ""
+	case matchSecretPath(req.path, "/identity/", *secret):
+		if req.method != "GET" {
+			return "405 Method Not Allowed", "method not allowed\n"
+		}
+		id, _, err := loadWSIdentity(wsIdentityPath())
+		if err != nil {
+			fmt.Printf("identity request failed: %v\n", err)
+			return "500 Internal Server Error", "identity unavailable\n"
+		}
+		b, err := json.Marshal(id)
+		if err != nil {
+			return "500 Internal Server Error", "identity unavailable\n"
+		}
+		return "200 OK", string(b)
 	case *logURL && matchSecretPath(req.path, "/log/", *secret):
 		if req.method != "GET" {
 			return "405 Method Not Allowed", "method not allowed\n"

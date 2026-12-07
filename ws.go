@@ -555,6 +555,10 @@ func wsBackoff(attempt int) time.Duration {
 const healthySession = 5 * time.Second
 
 func wsServe(w *wsConn, key []byte) error {
+	return wsServeHandler(w, key, handleWSRequest)
+}
+
+func wsServeHandler(w *wsConn, key []byte, handler func([]byte)) error {
 	done := make(chan struct{})
 	defer close(done)
 
@@ -604,7 +608,7 @@ func wsServe(w *wsConn, key []byte) error {
 			})
 			continue
 		}
-		handleWSRequest(plain)
+		handler(plain)
 	}
 }
 

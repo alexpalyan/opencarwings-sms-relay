@@ -2,10 +2,11 @@
 
 **sms-relay** is an ultra-lightweight, on-device webhook relay designed to run directly inside ARM-based Linux LTE USB modems and mobile routers (such as **ZTE MF79U**, **ZX297520V3** chipsets, and similar embedded Linux modems).
 
-It relays SMS-SUBMIT PDUs from **OpenCARWINGS** (or other automotive telematics / home-automation controllers) to the modem's onboard AT command interface — no host PC, no external modem daemons. It runs in two modes:
+It relays SMS-SUBMIT PDUs from **OpenCARWINGS** (or other automotive telematics / home-automation controllers) to the modem's onboard AT command interface — no host PC, no external modem daemons. It runs in three modes:
 
 - **`-mode ws` (default)** — an outbound WebSocket client that dials the OpenCARWINGS gateway and holds the connection open, so the modem needs **no inbound path**: no port forwarding, no tunnel, and carrier-grade NAT on the cellular side stops mattering. This is the primary mode.
 - **`-mode http` (fallback)** — an inbound HTTP webhook server, for LAN-local or tunneled setups where something in front POSTs the PDU to the modem.
+- **`-mode bridge`** — a server-side Docker bridge that holds the WebSocket and forwards PDUs to the modem's HTTP mode over the trusted LAN.
 
 > [!NOTE]
 > **Platform Target**: `sms-relay` is engineered for embedded Linux-based modem environments (`GOOS=linux`). Cross-compilation for non-Linux hosts (macOS, Windows) compiles cleanly for static analysis and development, while hardware device node transport (`/dev/rpm30`) executes on Linux targets.
@@ -159,6 +160,37 @@ tunnel, and carrier-grade NAT on the cellular side stops mattering.
 On first run in `-mode ws` the relay prints the Device ID and Encryption Key to paste into the OpenCARWINGS panel, then keeps reconnecting on its own.
 
 For protocol debugging there are also `-ws-trace` (log every frame), `-ws-dump` (hex-dump frame bytes), `-ws-hello` (send a text frame after the handshake), and `-ws-connect-to` (dial a specific edge `host:port` while keeping the SNI/Host from `-ws-url`).
+
+## Docker Bridge Mode
+
+Use bridge mode when the modem can send SMS but has no mobile data connection.
+Keep the modem relay in `-mode http`; the bridge fetches its identity from the
+modem before each OpenCARWINGS connection and forwards each PDU to
+`POST /hook/<secret>`. Identity remains on the modem. The authenticated
+`GET /identity/<secret>` endpoint returns the same device ID and encryption key
+used by WebSocket mode.
+
+On a Linux server with Docker Compose, set `SMS_RELAY_SECRET` and start the
+included example:
+
+```sh
+export SMS_RELAY_SECRET='choose-a-long-random-value'
+docker compose up -d --build
+```
+
+Set `SMS_RELAY_MODEM_URL` if the modem HTTP address differs from
+`http://192.168.0.1:8787`, or `SMS_RELAY_WS_URL` for a different gateway. The
+container uses Docker's ordinary bridge network and supports `linux/amd64` and
+`linux/arm64`.
+
+The identity key travels over plain HTTP on the local network, as do the SMS
+PDUs. Run the modem and server only on a trusted LAN. The container does not
+persist an identity volume.
+
+The bridge checks modem health every `-ws-ping` interval and closes its WebSocket
+after three consecutive failures. With the default 30-second interval, switching
+the modem back to `-mode ws` can leave both connections active for up to about
+90 seconds. The modem must be in HTTP mode for the bridge to keep its connection.
 
 Stock modem firmware ships no `/etc/ssl/certs`, so the binary carries its own
 minimal CA bundle (`ca/roots.pem`, embedded at build time). It contains the
