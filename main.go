@@ -137,7 +137,7 @@ func main() {
 	if *memlog > 0 {
 		go memlogLoop()
 	}
-	if *watchdog > 0 {
+	if *watchdog > 0 && *mode != "bridge" {
 		fmt.Printf("atserver watchdog: checking every %s\n", *watchdog)
 		go watchdogLoop()
 	}
@@ -424,9 +424,10 @@ func logRequest(req *request, status string) {
 	}
 	now := time.Now()
 	rec := map[string]any{
-		"ts":         req.t0.UTC().Format(time.RFC3339Nano),
-		"method":     req.method,
-		"path":       ifStr(matchSecretPath(req.path, "/hook/", *secret), "/hook/<secret>", req.path),
+		"ts":     req.t0.UTC().Format(time.RFC3339Nano),
+		"method": req.method,
+		"path": ifStr(matchSecretPath(req.path, "/hook/", *secret), "/hook/<secret>",
+			ifStr(matchSecretPath(req.path, "/identity/", *secret), "/identity/<secret>", req.path)),
 		"peer":       req.peer,
 		"status":     status,
 		"ctype":      req.ctype,

@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -35,6 +37,24 @@ func TestIdentityRouteRequiresSecretAndReturnsIdentity(t *testing.T) {
 	status, _ = route(&request{method: "GET", path: "/identity/wrong"})
 	if status != "404 Not Found" {
 		t.Fatalf("wrong secret status = %q", status)
+	}
+}
+
+func TestIdentityPathIsRedactedInRequestLog(t *testing.T) {
+	oldSecret, oldLogDir, oldReqlog := *secret, *logDir, *reqlog
+	t.Cleanup(func() { *secret, *logDir, *reqlog = oldSecret, oldLogDir, oldReqlog })
+	*secret, *logDir, *reqlog = "private-test-token", t.TempDir(), true
+	logRequest(&request{method: "GET", path: "/identity/private-test-token", t0: time.Now()}, "200 OK")
+	b, err := os.ReadFile(filepath.Join(*logDir, "reqlog.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), *secret) || rec["path"] != "/identity/<secret>" {
+		t.Fatalf("identity path not safely redacted: %s", b)
 	}
 }
 

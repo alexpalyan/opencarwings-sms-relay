@@ -187,6 +187,11 @@ The identity key travels over plain HTTP on the local network, as do the SMS
 PDUs. Run the modem and server only on a trusted LAN. The container does not
 persist an identity volume.
 
+The bridge checks modem health every `-ws-ping` interval and closes its WebSocket
+after three consecutive failures. With the default 30-second interval, switching
+the modem back to `-mode ws` can leave both connections active for up to about
+90 seconds. The modem must be in HTTP mode for the bridge to keep its connection.
+
 Stock modem firmware ships no `/etc/ssl/certs`, so the binary carries its own
 minimal CA bundle (`ca/roots.pem`, embedded at build time). It contains the
 Google Trust Services and Let's Encrypt (ISRG) root families plus the GlobalSign
